@@ -86,10 +86,37 @@ Warmup also captures CUDA graphs.
 The LLM runs dummy decode passes across several batch sizes and records those kernel sequences into static CUDA graphs. When real traffic arrives, the CPU triggers an entire forward pass with a single launch instead of hundreds. Python has to launch hundreds of tiny GPU kernels per token, but vLLM, using CUDA graphs, has maybe chained sets of GPU kernels? 
 
 
-What is CUDA?
+What can I do to run this model better on this card?
+Increase the GPU utilization
+- Set utilization to 90. 
+(EngineCore pid=1612350) INFO 12-08 20:14:10 [gpu_worker.py:1237] Free memory on device (10.73/12.0 GiB) on startup. Desired GPU memory utilization is (0.9, 10.8 GiB). Actual usage is 7.72 GiB for consumed memory (weights + non-torch), 0.52 GiB for peak activation, and 0.88 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=1636201268` (1.52 GiB) to fit into requested memory, or `--kv-cache-memory=1564229632` (1.46 GiB) to fully utilize gpu memory. Current kv cache memory in use is 2.55 GiB.
+(EngineCore pid=1612350) INFO 12-08 20:14:14 [jit_monitor.py:87] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(EngineCore pid=1612350) INFO 12-08 20:14:14 [extensible_kv_cache.py:710] Memory after warmup: 2.01 GiB free, 0.07 GiB committed to the KV cache, 0.55 GiB kept for transient activations (0.52 GiB allocated at peak, 0.55 GiB of torch reservation growth); 56 KV cache blocks (0.49 GiB) fit within the requested 10.8 GiB. Torch may reserve up to 8.95 GiB.
+(EngineCore pid=1612350) INFO 12-08 20:14:14 [kv_cache_utils.py:1218] GPU KV cache size: 3,584 tokens, Maximum concurrency for 2,496 tokens per request: 1.44x
 
-What is a CUDA Kernel?
+I wonder what a leaked semaphore is. 
 
-What is a CUDA Graph?
+- What about removing utilization?
+(EngineCore pid=1614007) INFO 12-08 20:21:04 [gpu_worker.py:1237] Free memory on device (10.73/12.0 GiB) on startup. Desired GPU memory utilization is (1.0, 12.0 GiB). Actual usage is 7.72 GiB for consumed memory (weights + non-torch), 0.52 GiB for peak activation, and 0.81 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=3002945536` (2.8 GiB) to fit into requested memory, or `--kv-cache-memory=1642549248` (1.53 GiB) to fully utilize gpu memory. Current kv cache memory in use is 3.75 GiB.
+(EngineCore pid=1614007) INFO 12-08 20:21:05 [jit_monitor.py:87] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(EngineCore pid=1614007) INFO 12-08 20:21:05 [extensible_kv_cache.py:710] Memory after warmup: 2.08 GiB free, 0.07 GiB committed to the KV cache, 0.55 GiB kept for transient activations (0.52 GiB allocated at peak, 0.55 GiB of torch reservation growth); 64 KV cache blocks (0.56 GiB) fit within the requested 12.0 GiB. Torch may reserve up to 8.95 GiB.
+(EngineCore pid=1614007) INFO 12-08 20:21:05 [kv_cache_utils.py:1218] GPU KV cache size: 4,096 tokens, Maximum concurrency for 2,496 tokens per request: 1.64x
 
-I am gonna do some reading and learn all about it. 
+- Can I run a 4096???
+(EngineCore pid=1614614) ERROR 12-08 20:22:19 [core.py:1808] ValueError: To serve at least one request with the model's max seq len (4096), (0.56 GiB KV cache is needed, which is larger than the available KV cache memory (0.55 GiB). Based on the available memory, the estimated maximum model length is 4032. The extensible KV cache already takes all device memory left after the model, its activations, CUDA graphs and warmup; decrease `max_model_len` or `max_num_seqs`, or the model needs a device with more memory. CUDA graphs take less with fewer or smaller capture sizes in the compilation config. Decreasing `max_model_len` also reduces what is needed. See https://docs.vllm.ai/en/latest/configuration/conserving_memory/ for more details.
+
+- windows visual effects set to performance, ctrl+win+shift+B to rese tthe graphics driver got my utilization down to 940MB
+(EngineCore pid=1615789) INFO 12-08 20:25:52 [gpu_worker.py:1237] Free memory on device (10.73/12.0 GiB) on startup. Desired GPU memory utilization is (1.0, 12.0 GiB). Actual usage is 7.74 GiB for consumed memory (weights + non-torch), 0.52 GiB for peak activation, and 0.76 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=3035713536` (2.83 GiB) to fit into requested memory, or `--kv-cache-memory=1675317248` (1.56 GiB) to fully utilize gpu memory. Current kv cache memory in use is 3.73 GiB.
+(EngineCore pid=1615789) INFO 12-08 20:25:53 [jit_monitor.py:87] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(EngineCore pid=1615789) INFO 12-08 20:25:53 [extensible_kv_cache.py:710] Memory after warmup: 2.11 GiB free, 0.07 GiB committed to the KV cache, 0.54 GiB kept for transient activations (0.52 GiB allocated at peak, 0.54 GiB of torch reservation growth); 72 KV cache blocks (0.63 GiB) fit within the requested 12.0 GiB. Torch may reserve up to 8.93 GiB.
+(EngineCore pid=1615789) INFO 12-08 20:25:53 [kv_cache_utils.py:1218] GPU KV cache size: 4,608 tokens, Maximum concurrency for 4,096 tokens per request: 1.12x
+
+1.12x for 4096!! 72 kv cache blocks! 
+
+Run a quantized version of the model
+Dedicate VRAM to kv cache?
+- swapped --gpu-memory-utilization 0.85 for --kv-cache-memory=1073741824
+  Couldn't get it to boot. I just couldn't free enough video memory. 
+
+
+how many tokens can I have the response be? 
