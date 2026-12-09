@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-
+from tabulate import tabulate
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -15,6 +15,7 @@ class GPUSpec:
     name: str
     vram_gb: float         # Total VRAM in GB
     bandwidth_gbs: float   # Memory bandwidth in GB/s
+    overhead_gb: float = 1.5
 
 
 # --- The 4 core Stage 2 formulas ---
@@ -94,12 +95,15 @@ if __name__ == "__main__":
         "l4": GPUSpec("L4 (24 GB)", 24, 300),
         "a100": GPUSpec("A100 (80 GB)", 80, 2039),
         "h100": GPUSpec("H100 (80 GB)", 80, 3350),
+        "M4": GPUSpec("M4 (24GB)", 24, 120, overhead_gb=6.0),
     }
 
     # (model_key, gpu_key, weight_bytes, kv_bytes)
     scenarios = [
         ("qwen3-4b", "3080ti", 2.0, 2.0),   # FP16 on your card
-        ("llama-8b", "3080ti", 0.5, 2.0),   # INT4 weights, FP16 KV on your card
+        ("qwen3-4b", "M4", 2.0, 2.0),
+        ("llama-8b", "3080ti", 0.5, 2.0),
+        ("llama-8b", "M4", 0.5, 2.0),   # INT4 weights, FP16 KV on your card
         ("llama-8b", "l4", 2.0, 2.0),
         ("llama-8b", "l4", 1.0, 1.0),
         ("llama-8b", "a100", 2.0, 2.0),
@@ -109,15 +113,39 @@ if __name__ == "__main__":
         ("llama-70b", "h100", 1.0, 1.0),    # Tight fit
     ]
 
-    print("| Model | GPU | W (B) | Weights (GB) | KV/tok (KB) | 4K Seq (MB) | Max 4K Seqs | 1-Stream Ceiling |")
-    print("|  :---  |  :---  |  ---:  |  ---:  |  ---:  |  ---:  |  ---:  |  ---:  |")
+    CONTEXT_LENGTHS = [4096, 8192, 32768]
+    headers = [
+        "Model", "GPU", "W (B)", "Weights (GB)", "KV/tok (KB)",
+        "1-Stream Ceiling", "4K Seqs", "8K Seqs", "32K Seqs",
+    ]
 
+    rows = []
     for m_key, g_key, w_b, kv_b in scenarios:
-        r = size_deployment(models[m_key], gpus[g_key], weight_bytes=w_b, kv_bytes=kv_b)
-        seqs_str = str(r["max_seqs"]) if r["fits"] else "OOM"
-        tps_str = f"{r['tps_ceiling']:.0f} tok/s" if r["fits"] else "—"
-        print(
-            f"| {r['model']} | {r['gpu']} | {r['w_bytes']} | "
-            f"{r['weights_gb']:.1f} | {r['kv_kb_tok']:.1f} | "
-            f"{r['kv_mb_seq']:.0f} | {seqs_str} | {tps_str} |"
-        )
+        runs = [
+            size_deployment(
+                models[m_key], gpus[g_key],
+                weight_bytes=w_b, kv_bytes=kv_b,
+                context_len=length,  # check def size_deployment: rename if yours is context_len
+            )
+            for length in CONTEXT_LENGTHS
+        ]
+        base = runs[0]
+        tps_str = f"{base['tps_ceiling']:.0f} tok/s" if base["fits"] else "—"
+        seq_vals = [r["max_seqs"] if r["fits"] else "OOM" for r in runs]
+
+        rows.append([
+            base["model"],
+            base["gpu"],
+            base["w_bytes"],
+            f"{base['weights_gb']:.1f}",
+            f"{base['kv_kb_tok']:.1f}",
+            tps_str,
+            *seq_vals,
+        ])
+
+    print(tabulate(
+        rows,
+        headers=headers,
+        tablefmt="github",
+        colalign=("left", "left", "right", "right", "right", "right", "right", "right", "right"),
+    ))
