@@ -1,3 +1,16 @@
+Takeaways:
+I compared my 3080 Ti to my M4 MacBook Air. With all the buzz around Macs, I definitely expected my MacBook to be more capable, seeing as it has double the memory and can load a model twice as large. but with a memory bus 7 times faster, 320 tensor cores, and a power envelope 10x the entire M4 SoC, it was not even a contest.
+M4 Air - 24GB - llama-server - 120GB/s
+3080Ti - 12GB - vllm - 912GB/s
+
+Even using 8GB of BF16 weights on the 3080Ti vs 2.2GB of Q4_K_M weights on the M4, the 3080Ti generated 71.5 tk/s to the M4s 34.6 tk/s for a single user and 304.8 tk/s to the M4s 85.7 tk/s for 4 users.
+At 3.2x more weight bytes per token, the 3080 Ti doubled the batch of 1 speed and 3.6x'd the batch of 4 speed. In retrospect, this makes sense due to the size, cooling, power, and dedicated compute advantage of a discreet desktop GPU . 
+
+It  was hard to get the full model and kv cache in memory on my windows PC while having my notes and browser open. Windows liked to keep 1.5-1.8GB of VRAM occupied like this. When I closed everything, and set the appearance of windows for performance, and restarted the DWM with ctrl + win + shift + B and managed to get windows small enough to lauch the vllm server. 
+
+It was also strange to me. I was also surprised at the concurrency benchmarks on the 3080 showed 4-users runnning faster per user than a single user. But after running the vllm bench serve, it became apparent that the initial results looked faster because of VLLM prompt caching. VLLM cached the prompt of the first user, and the subsequent three users all used the same prompt, so it only had the overhead of one prompt's worth of prefill. vllm bench used different prompts and so 4 users achieved 72.75 tk/s per user to the single users 85.80 tk/s.
+
+
 exercise:
 Model (Qwen/Qwen3-4B): 4B params, 36 layers, 8 KV heads, 128 head dim, 2 bytes per number (FP16)
 
@@ -95,6 +108,8 @@ Increase the GPU utilization
 (EngineCore pid=1612350) INFO 12-08 20:14:14 [kv_cache_utils.py:1218] GPU KV cache size: 3,584 tokens, Maximum concurrency for 2,496 tokens per request: 1.44x
 
 I wonder what a leaked semaphore is. 
+A semaphore is an operating system synchronization tool that controls how many processes or threads can access a shared resource at once. It is usually stored as an integer counter. 
+I think these show up because I'm killing the process before it's cleanly closed and released. Doesn't seem to be a problem. 
 
 - What about removing utilization?
 (EngineCore pid=1614007) INFO 12-08 20:21:04 [gpu_worker.py:1237] Free memory on device (10.73/12.0 GiB) on startup. Desired GPU memory utilization is (1.0, 12.0 GiB). Actual usage is 7.72 GiB for consumed memory (weights + non-torch), 0.52 GiB for peak activation, and 0.81 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=3002945536` (2.8 GiB) to fit into requested memory, or `--kv-cache-memory=1642549248` (1.53 GiB) to fully utilize gpu memory. Current kv cache memory in use is 3.75 GiB.
@@ -285,3 +300,239 @@ built with AppleClang 17.0.0.17000604 for Darwin arm64
 Quantizing from 16-bit to 8-bit cut the KV cache by about half. But because the prompt size was small, ultimately, the amount of KV traffic was negligible compared to having to read the weights for every generated token, Performance didn't change, but would degrade if the prompt size was big and filled the context. This is because, in order to do GPU math on quantized weights, you need to first decode the quantized weight into the full 16-bit weight before the math can be done on it. As your context gets bigger, this takes longer and longer and eventually causes slowdowns.
 
 Quantization doesn't make inference faster. It lets you fit roughly two times the context length or two times the concurrent users in the same memory footprint.
+
+M4 running llama-server with Qwen3-4B Q4_K_M
+c=1: 34.5 tok/s
+c=4: ~84 tok/s
+~23.3 tok/s per user
+
+3080Ti Guesses
+Single Stream speed: 912GB/s divided by 8.0GB of weights = 
+1. 114 tokens per second theortetical maximum
+Concurrency 4 scaling: The M4 scaled 2.5x before we started hitting compute limits. 
+2. It's going to scale more than 2.5x. Looking at the operational intensity at concurrency 4, it's still 1. I think a lot of the scaling is due to its ability to use tensor cores. 68 TFLOPS is a lot more than 8.5 TFLOPS.
+KV cache headroom:
+3. 633.45 MB of KV cache per 4K user. 8Gb of weights plus 1.5GB overhead leaves ~2.5GB free so we should be able to do about 4 concurrent users at 4k. On boot, if we leave off the max model length, I don't think we would have enough space for a KV cache for a 40,000-token context. It would either fail out of memory or start swapping to host memory.
+
+
+
+
+Roofline chart shows FLOPS/Second on the Y axis and FLOPS/byte on the X
+Peak compute in GFLOPS/s
+    over
+MEmory Bandwith GB/s
+To the left of the ridge point, everything is memory-bound. Adding more concurrent tokens increases the operational intensity, which is math done per byte read, so the total tokens per second climbs steeply while per-user speed stays high. 
+
+To the right of the ridge point, everything is compute-bound. Adding more users no longer increases the total tokens per second. It splits the same throughput across more people, dragging per-user speed down. 
+
+During decode, every weight parameter does two floating-point operations per token (one multiply, one add) in your batch while reading W bytes per weight. 
+
+3B weights at 0.55 is gonna be 6B FLOPS and like 1.6B bytes (4?)
+8B weights at 2 is gonna be 16B FLOPS and 16B bytes
+
+The ridge point is hardware-specific. 
+Peak flops / bandwidth 
+
+
+Operational intensity belongs to the workload and changes with the model, quantization, and batch size. 
+Total flops / total bytes moved 
+
+
+Macbook: 
+8500 GFLOPS / 120GBs
+8500/120 = 70.8 FLOPS/byte (Ridge point)
+Q4km means 0.55Bytes per weight
+Operational Intensity = Total FLOPS / Bytes moved
+Total FLOPS = Weights * 2(multiply and add)
+4,000,000,000 * 2 = 8,000,000,000 FLOPS
+Bytes moved = Weights * Bytes per weight
+4,000,000,000 * 0.55 = 2,200,000,000
+
+Operational intensity = 8,000,000,000/2,200,000,000 = 80/22 = 3.72 FLOPS/Byte at Batch size 1
+
+Batch size 2
+Total FLOPS = Weights * 2(multiply and add) * Batch Size
+4,000,000,000 * 2 *2 = 16,000,000,000 FLOPS
+Bytes moved = Weights * Bytes per weight
+4,000,000,000 * 0.55 = 2,200,000,000
+
+Operational intensity = 16,000,000,000/2,200,000,000 = 160/22 = 7.2 FLOPS/Byte at Batch size 2
+Makes sense because we got up to ~15 FLOPS/Byte at batch size 4
+
+
+3080Ti
+136.4 TFLOPS
+136400 GFLOPS / 912GB/s
+136400/912 = 149.5 FLOPS/byte (Ridge Point)
+BF16 means 2 bytes per weight
+Operational Intensity = Total FLOPS / Bytes moved
+Total FLOPS = Weights * 2(multiply and add)
+8,000,000,000 * 2 = 16,000,000,000 FLOPS
+Bytes moved = Weights * (Bytes per weight * Active User)
+8,000,000,000 * 2 = 16,000,000,000
+
+Operational intensity = 16,000,000,000/16,000,000,000 = 1 FLOPS/Byte at c = 1
+[I did all this math assuming Qwen3 8B, but that won't even fit on the 3080Ti because the weights alone would be 16GB. The new math for Qwen3-4B is below.]
+Operational Intensity = Total FLOPS / Bytes moved
+Total FLOPS = Weights * 2(multiply and add)
+4,000,000,000 * 2 = 8,000,000,000 FLOPS
+Bytes moved = Weights * (Bytes per weight * Active User)
+4,000,000,000 * 2 = 8,000,000,000
+
+OI = 1 where c = 1
+if c = 2
+Total FLOPS = Weights * 2(multiply and add) * c
+4,000,000,000 * 2 * 2 = 16,000,000,000 FLOPS
+Bytes moved = Weights * (Bytes per weight * Active User)
+4,000,000,000 * (2 * 2) = 16,000,000,000
+
+OI = 2 where c = 2
+
+The above all assumes sparse spec
+for dense spec we get 68.2 FLOPS/s
+Re-doing the math for dense spec:
+3080Ti
+68.2 TFLOPS
+68,200 GFLOPS / 912GB/s
+68,200/912 = 74.7 FLOPS/byte (Ridge Point)
+C=1
+Operational Intensity = Total FLOPS / Bytes moved
+Total FLOPS = Weights * 2 * 1
+4,000,000,000 * 2 = 8,000,000,000 FLOPS
+Bytes moved = Weights * (Bytes per weight * Active User)
+4,000,000,000 * 2 = 8,000,000,000
+
+OI = 1 at C = 1
+
+C=4
+Operational Intensity = Total FLOPS / Bytes moved
+Total FLOPS = Weights * 2 * 4
+4,000,000,000 * 2 * 4 = 32,000,000,000 FLOPS
+Bytes moved = Weights * (Bytes per weight * Active User)
+4,000,000,000 * (2 * 4) = 32,000,000,000
+
+OI = 4 at C = 4
+
+Now I need to work in the 200 output tokens and the max model length of 4096. 
+
+KV cache headroom
+200 output tokens, 4096 max model length
+
+800 output and ~16,384 input. 17,184 tokens
+Model (Qwen/Qwen3-4B): 4B params, 36 layers, 8 KV heads, 128 head dim, 2 bytes per number (FP16)
+kv * 36 layers * 8 kv heads * 128 head * 2 bytes per weight
+2  * 36 * 8 * 128 * 2 = 147,456 bytes = 147kb/tk
+
+147.45 * 17,184 = 2,533,780 kb = 2,533 MB or 2.53 GB  
+633.45MB per user
+
+[I did this math, assuming that the total number of tokens per user would be 4,096 + 200 output tokens, but I understand that with 200 output tokens, the max tokens you can have that aren't output are 3,896.]
+
+got it running with vllm serve Qwen/Qwen3-4B \
+  --dtype bfloat16 \
+  --max-model-len 4096 \
+  --max-num-seqs 8 \
+  --compilation-config '{"cudagraph_capture_sizes": [1, 2, 4, 8]}' \
+  --gpu-memory-utilization 0.88
+
+(EngineCore pid=25983) INFO 12-11 13:31:30 [gpu_worker.py:866] Available KV cache memory: 2.25 GiB
+(EngineCore pid=25983) INFO 12-11 13:31:38 [extensible_kv_cache.py:710] Memory after warmup: 3.01 GiB free, 0.07 GiB committed to the KV cache, 0.74 GiB kept for transient activations (0.74 GiB allocated at peak, 0.55 GiB of torch reservation growth); 152 KV cache blocks (1.34 GiB) fit within the requested 10.56 GiB. Torch may reserve up to 8.87 GiB.
+(EngineCore pid=25983) INFO 12-11 13:31:38 [kv_cache_utils.py:1218] GPU KV cache size: 9,728 tokens, Maximum concurrency for 4,096 tokens per request: 2.38x
+
+Concurrency 1: total=71.5 tok/s | per-user=71.6 tok/s | wall=1.79s
+Concurrency 4: total=304.8 tok/s | per-user=81.6 tok/s | wall=1.91s
+
+Bench output:
+for c in 1 4; do   echo "=== Concurrency: $c ===";   vllm bench serve     --backend openai     --base-url http://127.0.0.1:8000     --model Qwen/Qwen3-4B     --dataset-name random     --random-input-len 128     --random-output-len 200     --num-prompts $((c * 4))     --max-concurrency $c; done
+=== Concurrency: 1 ===
+Namespace(subparser='bench', bench_type='serve', dispatch_function=<function BenchmarkServingSubcommand.cmd at 0x707c589f1e40>, trust_remote_code=False, seed=0, num_prompts=4, dataset_name='random', no_stream=False, dataset_path=None, no_oversample=False, skip_chat_template=False, enable_multimodal_chat=False, disable_shuffle=False, custom_output_len=256, custom_ensure_client_side_data=False, spec_bench_output_len=256, spec_bench_category=None, sharegpt_output_len=None, timed_trace_chunk_hash_size=16, timed_trace_sec_multiplier=1, timed_trace_label_timestamp='timestamp', timed_trace_label_input_length='input_length', timed_trace_label_output_length='output_length', timed_trace_label_hash_ids='hash_ids', blazedit_min_distance=0.0, blazedit_max_distance=1.0, asr_max_audio_len_sec=inf, asr_min_audio_len_sec=0.0, random_input_len=128, random_output_len=200, random_range_ratio='0.0', random_prefix_len=0, random_batch_size=1, no_reranker=False, random_mm_base_items_per_request=1, random_mm_num_mm_items_range_ratio=0.0, random_mm_limit_mm_per_prompt={'image': 255, 'video': 1}, random_mm_bucket_config={(256, 256, 1): 0.5, (720, 1280, 1): 0.5, (720, 1280, 16): 0.0}, random_mm_video_encode_fps=30.0, hf_subset=None, hf_split=None, hf_name=None, hf_output_len=None, bfcl_categories=None, prefix_repetition_prefix_len=256, prefix_repetition_suffix_len=256, prefix_repetition_num_prefixes=10, prefix_repetition_output_len=128, speed_bench_dataset_subset='qualitative', speed_bench_output_len=4096, speed_bench_category=None, label=None, backend='openai', base_url='http://127.0.0.1:8000', host='127.0.0.1', port=8000, endpoint='/v1/completions', header=None, max_concurrency=1, model='Qwen/Qwen3-4B', input_len=None, output_len=None, tokenizer=None, tokenizer_mode='auto', use_beam_search=False, logprobs=None, request_rate=inf, burstiness=1.0, probe_request_rate=0.0, disable_tqdm=False, num_warmups=0, profile=False, save_result=False, save_detailed=False, append_result=False, metadata=None, result_dir=None, result_filename=None, ignore_eos=False, self_timed=None, percentile_metrics=None, metric_percentiles='99', goodput=None, request_id_prefix='bench-6ff921a9-', top_p=None, top_k=None, min_p=None, temperature=None, frequency_penalty=None, presence_penalty=None, repetition_penalty=None, served_model_name=None, lora_modules=None, lora_assignment='random', ramp_up_strategy=None, ramp_up_start_rps=None, ramp_up_end_rps=None, ready_check_timeout_sec=0, chat_template_kwargs=None, extra_body=None, skip_tokenizer_init=False, insecure=False, plot_timeline=False, timeline_itl_thresholds='25,50', plot_dataset_stats=False, logging_config=LoggingConfig(log_level='INFO', formatter='text', configure_logging=True, pylogging_config_file=None))
+Fetching 10 files: 100%|██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████| 10/10 [00:00<00:00, 1618.30it/s]
+Download complete:                                                                                                                                                                                                                                                  |  0.00B            
+Reconstruction complete: |                                                                                                                                                                                                                                 |  0.00B /  0.00B            
+(MainProcess pid=28582) INFO 12-11 13:38:22 [utils.py:88] Sampling input_len from [128, 128] and output_len from [200, 200]
+WARNING: vllm bench serve no longer sets temperature==0 (greedy) in requests by default. The default will be determined on the server side and can be model/API specific. For the old behavior, include --temperature=0.
+Starting initial single prompt test run...
+Skipping endpoint ready check.
+Starting main benchmark run...
+Traffic request rate: inf
+Burstiness factor: 1.0 (Poisson process)
+Maximum request concurrency: 1
+100%|█████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████| 4/4 [00:09<00:00,  2.33s/it]
+tip: install termplotlib and gnuplot to plot the metrics
+============ Serving Benchmark Result ============
+Successful requests:                     4         
+Failed requests:                         0         
+Maximum request concurrency:             1         
+Benchmark duration (s):                  9.32      
+Total input tokens:                      512       
+Total generated tokens:                  800       
+Request throughput (req/s):              0.43      
+Output token throughput (tok/s):         85.80     
+Peak output token throughput (tok/s):    90.00     
+Peak concurrent requests:                2.00      
+Total token throughput (tok/s):          140.72    
+---------------Time to First Token----------------
+Mean TTFT (ms):                          103.85    
+Median TTFT (ms):                        51.74     
+P99 TTFT (ms):                           270.91    
+-----Time per Output Token (excl. 1st token)------
+Mean TPOT (ms):                          11.19     
+Median TPOT (ms):                        11.12     
+P99 TPOT (ms):                           11.43     
+---------------Inter-token Latency----------------
+Mean ITL (ms):                           11.19     
+Median ITL (ms):                         11.10     
+P99 ITL (ms):                            12.03     
+==================================================
+=== Concurrency: 4 ===
+Namespace(subparser='bench', bench_type='serve', dispatch_function=<function BenchmarkServingSubcommand.cmd at 0x7359c891de40>, trust_remote_code=False, seed=0, num_prompts=16, dataset_name='random', no_stream=False, dataset_path=None, no_oversample=False, skip_chat_template=False, enable_multimodal_chat=False, disable_shuffle=False, custom_output_len=256, custom_ensure_client_side_data=False, spec_bench_output_len=256, spec_bench_category=None, sharegpt_output_len=None, timed_trace_chunk_hash_size=16, timed_trace_sec_multiplier=1, timed_trace_label_timestamp='timestamp', timed_trace_label_input_length='input_length', timed_trace_label_output_length='output_length', timed_trace_label_hash_ids='hash_ids', blazedit_min_distance=0.0, blazedit_max_distance=1.0, asr_max_audio_len_sec=inf, asr_min_audio_len_sec=0.0, random_input_len=128, random_output_len=200, random_range_ratio='0.0', random_prefix_len=0, random_batch_size=1, no_reranker=False, random_mm_base_items_per_request=1, random_mm_num_mm_items_range_ratio=0.0, random_mm_limit_mm_per_prompt={'image': 255, 'video': 1}, random_mm_bucket_config={(256, 256, 1): 0.5, (720, 1280, 1): 0.5, (720, 1280, 16): 0.0}, random_mm_video_encode_fps=30.0, hf_subset=None, hf_split=None, hf_name=None, hf_output_len=None, bfcl_categories=None, prefix_repetition_prefix_len=256, prefix_repetition_suffix_len=256, prefix_repetition_num_prefixes=10, prefix_repetition_output_len=128, speed_bench_dataset_subset='qualitative', speed_bench_output_len=4096, speed_bench_category=None, label=None, backend='openai', base_url='http://127.0.0.1:8000', host='127.0.0.1', port=8000, endpoint='/v1/completions', header=None, max_concurrency=4, model='Qwen/Qwen3-4B', input_len=None, output_len=None, tokenizer=None, tokenizer_mode='auto', use_beam_search=False, logprobs=None, request_rate=inf, burstiness=1.0, probe_request_rate=0.0, disable_tqdm=False, num_warmups=0, profile=False, save_result=False, save_detailed=False, append_result=False, metadata=None, result_dir=None, result_filename=None, ignore_eos=False, self_timed=None, percentile_metrics=None, metric_percentiles='99', goodput=None, request_id_prefix='bench-9f736807-', top_p=None, top_k=None, min_p=None, temperature=None, frequency_penalty=None, presence_penalty=None, repetition_penalty=None, served_model_name=None, lora_modules=None, lora_assignment='random', ramp_up_strategy=None, ramp_up_start_rps=None, ramp_up_end_rps=None, ready_check_timeout_sec=0, chat_template_kwargs=None, extra_body=None, skip_tokenizer_init=False, insecure=False, plot_timeline=False, timeline_itl_thresholds='25,50', plot_dataset_stats=False, logging_config=LoggingConfig(log_level='INFO', formatter='text', configure_logging=True, pylogging_config_file=None))
+Fetching 10 files: 100%|██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████| 10/10 [00:00<00:00, 1577.58it/s]
+Download complete:                                                                                                                                                                                                                                                  |  0.00B            
+Reconstruction complete: |                                                                                                                                                                                                                                 |  0.00B /  0.00B            
+(MainProcess pid=28783) INFO 12-11 13:38:38 [utils.py:88] Sampling input_len from [128, 128] and output_len from [200, 200]
+WARNING: vllm bench serve no longer sets temperature==0 (greedy) in requests by default. The default will be determined on the server side and can be model/API specific. For the old behavior, include --temperature=0.
+Starting initial single prompt test run...
+Skipping endpoint ready check.
+Starting main benchmark run...
+Traffic request rate: inf
+Burstiness factor: 1.0 (Poisson process)
+Maximum request concurrency: 4
+100%|███████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████| 16/16 [00:10<00:00,  1.46it/s]
+tip: install termplotlib and gnuplot to plot the metrics
+============ Serving Benchmark Result ============
+Successful requests:                     16        
+Failed requests:                         0         
+Maximum request concurrency:             4         
+Benchmark duration (s):                  11.00     
+Total input tokens:                      2048      
+Total generated tokens:                  3200      
+Request throughput (req/s):              1.45      
+Output token throughput (tok/s):         291.00    
+Peak output token throughput (tok/s):    332.00    
+Peak concurrent requests:                8.00      
+Total token throughput (tok/s):          477.24    
+---------------Time to First Token----------------
+Mean TTFT (ms):                          172.42    
+Median TTFT (ms):                        105.37    
+P99 TTFT (ms):                           400.38    
+-----Time per Output Token (excl. 1st token)------
+Mean TPOT (ms):                          12.94     
+Median TPOT (ms):                        13.15     
+P99 TPOT (ms):                           13.28     
+---------------Inter-token Latency----------------
+Mean ITL (ms):                           12.94     
+Median ITL (ms):                         13.04     
+P99 ITL (ms):                            14.16     
+==================================================
+
+
+3080Ti Answers
+Single Stream speed: 912GB/s divided by 8.0GB of weights = 
+1. 114 tokens per second was the theoretical maximum, But in the real world, 70-85% bandwidth efficiency is typical. A more realistic target would have been 80 to 97 tokens per second. For the speed test Single concurrency , we got 71.5 tokens per second with a wall of 1.79 seconds. For the same test with concurrency 4, we totaled 304.8 tokens per second, which came out to 81.6 tokens per second per user, with a wall of 1.91 seconds. 
+
+While concurrency 4 seems way faster per user, vLLM cached the query So it didn't have to ingest it four times, which is why the wall is so close to single concurrency, which was likely affected by a cold start. 
+
+Concurrency 4 scaling: The M4 scaled 2.5x before we started hitting compute limits. 
+2. It's going to scale more than 2.5x. Looking at the operational intensity at concurrency 4, it's still 1. I think a lot of the scaling is due to its ability to use tensor cores. 68 TFLOPS is a lot more than 8.5 TFLOPS.
+KV cache headroom:
+3. 633.45 MB of KV cache per 4K user. 8Gb of weights plus 1.5GB overhead leaves ~2.5GB free so we should be able to do about 4 concurrent users at 4k. On boot, if we leave off the max model length, I don't think we would have enough space for a KV cache for a 40,000-token context. It would either fail out of memory or start swapping to host memory.
