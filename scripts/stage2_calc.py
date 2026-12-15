@@ -86,6 +86,7 @@ def size_deployment(
 if __name__ == "__main__":
     models = {
         "qwen3-4b": ModelConfig("Qwen3-4B", 4.0, 36, 8, 128),
+        "qwen3-8b": ModelConfig("Qwen3-4B", 8.0, 36, 8, 128),
         "llama-8b": ModelConfig("Llama 3.1 8B", 8.0, 32, 8, 128),
         "llama-70b": ModelConfig("Llama 3.1 70B", 70.0, 80, 8, 128),
     }
@@ -93,17 +94,19 @@ if __name__ == "__main__":
     gpus = {
         "3080ti": GPUSpec("RTX 3080 Ti (12 GB)", 12, 912),
         "l4": GPUSpec("L4 (24 GB)", 24, 300),
+        "l40s": GPUSpec("L40S (48 GB)", 48, 864),
         "a100": GPUSpec("A100 (80 GB)", 80, 2039),
         "h100": GPUSpec("H100 (80 GB)", 80, 3350),
-        "M4": GPUSpec("M4 (24GB)", 24, 120, overhead_gb=6.0),
+        "m4": GPUSpec("M4 (24GB)", 24, 120, overhead_gb=6.0),
     }
 
     # (model_key, gpu_key, weight_bytes, kv_bytes)
     scenarios = [
         ("qwen3-4b", "3080ti", 2.0, 2.0),   # FP16 on your card
-        ("qwen3-4b", "M4", 2.0, 2.0),
+        ("qwen3-4b", "m4", 2.0, 2.0),
+        ("qwen3-8b", "l40s", 2.0, 2.0),
         ("llama-8b", "3080ti", 0.5, 2.0),
-        ("llama-8b", "M4", 0.5, 2.0),   # INT4 weights, FP16 KV on your card
+        ("llama-8b", "m4", 0.5, 2.0),   # INT4 weights, FP16 KV on your card
         ("llama-8b", "l4", 2.0, 2.0),
         ("llama-8b", "l4", 1.0, 1.0),
         ("llama-8b", "a100", 2.0, 2.0),
