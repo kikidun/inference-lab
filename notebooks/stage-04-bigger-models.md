@@ -5,6 +5,7 @@ I rented an L40S to benchmark Qwen3-8B and see how close my napkin math got to r
 * **KV cache math:** I predicted `24.95 GB` (`169,727` tokens) and got `23.13 GiB` (`24.84 GB`) and `168,448` tokens—about `0.4%` off once I sorted out the binary vs. decimal GB conversion.
 * **KV wall, meet interactive latency wall:** I predicted the knee at `219` users on the `512/256` sweep. Throughput peaked right around `219` before dropping off from preemptions, so the KV wall math held up, but interactive latency (< 1-2s TTFT and < 50ms ITL) broke way earlier (`c=16–32`) because of chunked prefill interference.
 * **Watching it happen live:** Scraping `/metrics` on the `256/2048` reasoning run at `c=128` showed the running/waiting balancing act happen in real time. Once KV cache hit `100%`, vLLM kicked running requests back to waiting until running dropped right down to the predicted `73`-user wall, racking up two waves of `55` preemptions.
+* **GuideLLM:** Differentiating between closed-loop testing with VLLM Bench Serve and open-loop testing with Guide LLM. If I only looked at vLLM, I would have thought that the L40S could only deliver `43%` of its peak interactively. With realistic spaced-out poisson traffic, we can actually get `83%`. 
 
 | Workload | Interactive Knee (`<1s` TTFT, `<50ms` ITL) | Peak Output tok/s | KV Wall / Rollover |
 | :--- | :--- | ---: | :--- |
@@ -392,4 +393,52 @@ The running and waiting numbers did their dance, always totaling about 128, and 
 
 
 Cool to watch the preemptions happen as the running requests begin to drop. Stay steady as the number of running requests goes back up until the KV cache wall gets hit again. 
+
+Exercise 5 is running Guide LLM.
+
+
+guidellm run     --backend kind=openai_http,target=http://127.0.0.1:18000,model=Qwen/Qwen3-8B     --data kind=synthetic_text,prompt_tokens=512,output_tokens=256     --profile kind=sweep,sweep_size=8,strategy_type=poisson     --constraint kind=max_duration,seconds=45     --output kind=json,path=results/ex5_guidellm/sweep.json     --output kind=html,path=results/ex5_guidellm/report.html
+
+What is Goodput?
+Well, raw throughtput counts everything the GPU spits out. Even if a user waits 8 seconds for the first token. 
+
+goodput is the rate of requests per second or tokens per second that satisfy your SLOs. 
+
+It separates usable capacity from raw capacity. Past a certain point, raw throughput stays high, but goodput collapses because the requests that are coming in aren't finishing fast enough to be useful. 
+
+Looking at exercise 2 numbers...
+P95 TTFT < 2000 ms and P95 ITL < 100 ms 
+1. Predict the maximum goodput in requests per second. 
+It looks like concurrency 32 outputs, 960.9 tokens per second, with 1,189.4 ms P95 TTFT and 29.3 ms P95 ITL. Concurrency: 64, outputs 1,485.9 tokens per second, with 2,177.3 ms p95 TTFT and 64.4 ms p95 ITL. Requests per second is output tokens per second divided by output tokens per request. 256 output tokens per request. Between 3.75 and 5.8 requests per second seem to be doable within the SLOs.
+2. Predict what happens to TTFT once the incoming arrival rate crosses the server's max drain rate. 
+It's going to start rising as requests have to wait before even being computed. Surely, in the real world, there's a way to keep requests off of the hardware so that goodput stays as high as possible.  
+3. Predict: What percentage of the L40S's peak raw throughput do I expect to actually be usable as interactive goodput? 
+Just based on looking at the output from exercise 2, I would expect about half.
+
+Looking at the results, it looks like the test didn't run for long enough or wasn't intense enough. I'm rerunning the benchmark. 
+
+pip install guidellm
+mkdir -p results/ex5_guidellm
+guidellm run \
+    --backend kind=openai_http,target=http://127.0.0.1:18000,model=Qwen/Qwen3-8B \
+    --data kind=synthetic_text,prompt_tokens=512,output_tokens=256 \
+    --profile '{"kind":"poisson","rate":[1,2,3,4,5,6,7,8,9,10,12],"prefetch":250}' \
+    --constraint kind=max_duration,seconds=45 \
+    --constraint kind=over_saturation,min_seconds=30,mode=enforce \
+    --seed kind=static,value=42 \
+    --output kind=html,path=results/ex5_guidellm/report.html \
+    --output kind=csv,path=results/ex5_guidellm/summary.csv
+
+Questions to answer:
+1. Strict goodput? Looser goodput?
+The benchmark never runs up against the TTFT SLO. Strict ITL SLO breaks after 8, and loose ITL SLO breaks after 9.
+2. What constraint broke first? 
+ITL. The ITL broke much earlier than in exercise 2, I think. 
+3. closed-loop vs open-loop TTFT?
+Thundering herd of all the requests arriving at t=0 for vllm bench serve caused TTFT to be big.
+4. If you convert exercise 2 into requests per second, where does the jump in the guide LLM charts land relative to that theoretical ceiling? 
+5. What percentage of the peak raw throughput is usable under each SLO tier? 
+Poisson at 9 gives us 1879 output tokens per second, which is about 84% of the 2231 tok/s we achieved in exercise 2. poisson at 8 is 1852 or close enough. 
+6. Why didn't TTFT explode? 
+The 45-second test wasn't long enough to fill all of the KV cache slots. 
 
