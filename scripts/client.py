@@ -88,20 +88,19 @@ async def single_request(client, endpoint, model, prompt, max_tokens):
 
 async def bounded_request(client, endpoint, model, prompt, max_tokens, semaphore, retries):
     for attempt in range(retries + 1):
-        try:
-            async with semaphore:
-                return await single_request(client, endpoint, model, prompt, max_tokens )             
-        except Exception as e:
-            if attempt == retries:
-                raise
+        async with semaphore:
+            result = await single_request(client, endpoint, model, prompt, max_tokens)
+        if result.error is None:
+            return result
+    return result
 
 def goodput_calc(successes, itl_slo, ttft_slo):
     good_requests = 0
     for success in successes:
         if success.ttft is None or not success.itls:
             continue
-        if numpy.percentile(success.itls, 95) <= itl_slo:
-            if success.ttft <= ttft_slo:
+        if numpy.percentile(success.itls*1000, 95) <= itl_slo:
+            if success.ttft*1000 <= ttft_slo:
                 good_requests += 1
     return good_requests
 
@@ -136,7 +135,7 @@ async def main():
         good_requests = goodput_calc(successes, ITL_SLO, TTFT_SLO )
 
         print("Total Requests: " + str(len(results)))
-        print("Success Rate: " + str(100-len(failures)/len(results)) + "%")
+        print("Success Rate: " + str((len(successes)/len(results))*100) + "%")
         print("TTFT: " + "p50: "+ str(p50_ttft*1000) + "ms, p95: " + str(p95_ttft*1000) + "ms, p99: " + str(p99_ttft*1000)+"ms")
         print("ITL: " + "p50: "+ str(p50_itl*1000) + "ms, p95: " + str(p95_itl*1000) + "ms, p99: " + str(p99_itl*1000)+"ms")
         print("Benchmark Elapsed Time: " + str(bench_time) + " seconds")
