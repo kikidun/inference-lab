@@ -21,6 +21,9 @@ Computing goodput: Given an explicit SLO (e.g., your Stage 3 targets of p95 TTFT
 I think that I would define good put as being the highest concurrent requests achieved while complying with TTFT and ITL or per-request SLO thresholds. In order to know exactly how to calculate it, my initial impression is that I would need to know how the data is stored. But if I can figure out how to calculate it, maybe I can figure out how to store the data. 
 
 I'm using `perf_counter()` for benchmarking times. It lets you set a high-precision timestamp at any point in your code and compare them later. 
+server start:
+vllm serve Qwen/Qwen3-1.7B   --dtype float16   --max-model-len 4096   --gpu-memory-utilization 0.60
+
 
 First successful run output:
 Output tokens: 200
@@ -65,3 +68,79 @@ aggregation block
 3. Flattened ITL P50, P95, P99 in milliseconds 
 4. Total output throughput, which is total output tokens divided by elapsed time 
 5. Good: put requests per second against an explicit SLO I pick. 
+
+Output:
+Total Requests: 20
+Success Rate: 100.0%
+TTFT: p50: 20.521803497103974ms, p95: 227.26764140243176ms, p99: 241.44470269151495ms
+ITL: p50: 6.083039508666843ms, p95: 6.435434965533204ms, p99: 6.782158908317796ms
+Benchmark Elapsed Time: 23.453199321986176 seconds
+Total Output Tokens: 18130 tokens
+Output Throughput: 773.0288627617662tok/s
+Number of good requests: 20
+Goodput: 0.8527621210830295
+
+vllm apples-to-apples comparison
+The important things to make sure are the same:
+- the number of requests
+- the concurrency
+- the prompts being used
+- output length
+- prefix caching
+I think that's it.
+
+vllm serve Qwen/Qwen3-1.7B   --dtype float16   --max-model-len 4096   --gpu-memory-utilization 0.60  --no-prefix-caching
+vllm bench serve \
+        --base-url http://127.0.0.1:8000 \
+        --model Qwen/Qwen3-1.7B \
+        --dataset-name random \
+        --backend openai-chat \
+        --endpoint /v1/chat/completions \
+        --request-rate inf \
+        --random-input-len 20 \
+        --random-output-len 1000 \
+        --num-prompts 20 \
+        --max-concurrency 5 \
+        --ignore-eos
+
+
+I definitely expect the VLLM bench serve to be more accurate, but I'm curious to see how close our results are. I would think that they are more efficient at counting and wrote code that runs faster than mine. 
+
+my run:
+Total Requests: 20
+Success Rate: 100.0%
+TTFT: p50: 27.250964427366853ms, p95: 340.823354764143ms, p99: 340.8837869029958ms
+ITL: p50: 6.345541914924979ms, p95: 7.221590029075742ms, p99: 8.337037463206798ms
+Benchmark Elapsed Time: 25.958135596942157 seconds
+Total Output Tokens: 19971 tokens
+Output Throughput: 769.35417512622tok/s
+Number of good requests: 20
+Goodput: 0.7704713585961844
+
+============ Serving Benchmark Result ============
+Successful requests:                     20        
+Failed requests:                         0         
+Maximum request concurrency:             5         
+Benchmark duration (s):                  25.30     
+Total input tokens:                      560       
+Total generated tokens:                  20000     
+Request throughput (req/s):              0.79      
+Output token throughput (tok/s):         790.44    
+Peak output token throughput (tok/s):    850.00    
+Peak concurrent requests:                10.00     
+Total token throughput (tok/s):          812.57    
+---------------Time to First Token----------------
+Mean TTFT (ms):                          81.54     
+Median TTFT (ms):                        28.94     
+P99 TTFT (ms):                           253.67    
+-----Time per Output Token (excl. 1st token)------
+Mean TPOT (ms):                          6.25      
+Median TPOT (ms):                        6.24      
+P99 TPOT (ms):                           6.36      
+---------------Inter-token Latency----------------
+Mean ITL (ms):                           6.25      
+Median ITL (ms):                         6.27      
+P99 ITL (ms):                            6.97      
+==================================================
+
+Pretty cool to see my benchmark script be within 5% on all of the core metrics. VLLM Benchserve uses AIOHTTP, which has lower per-chunk Python parsing overhead than HTTPX. 

@@ -32,7 +32,8 @@ async def single_request(client, endpoint, model, prompt, max_tokens):
             },
             ],
         "max_tokens": max_tokens,
-        "stream": True
+        "stream": True,
+        "ignore_eos": True
     }
 
     #Streaming the response content as text 
