@@ -5,10 +5,10 @@ from dataclasses import dataclass, field
 import httpx
 import numpy
 
-API_URL="http://localhost:8000"
+API_URL="https://grill-memorabilia-removed-lcd.trycloudflare.com"
 API_ENDPOINT="/v1/chat/completions"
 ENDPOINT=API_URL+API_ENDPOINT
-MODEL="Qwen/Qwen3-1.7B"
+MODEL="Qwen/Qwen3-8B"
 
 CONCURRENCY=5
 TOTAL_REQUESTS=20

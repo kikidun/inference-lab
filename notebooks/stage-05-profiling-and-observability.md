@@ -144,3 +144,45 @@ P99 ITL (ms):                            6.97
 ==================================================
 
 Pretty cool to see my benchmark script be within 5% on all of the core metrics. VLLM Benchserve uses AIOHTTP, which has lower per-chunk Python parsing overhead than HTTPX. 
+
+Exercise 2
+Observability stack with Prometheus, Grafana and DCGM exporter 
+
+The objective is to build a dashboard to be the ground truth for bottleneck isolation. When my async IO client reports a latency spike, I can compare client-side numbers against server-side histograms and DCGM utilization to separate client/networking overhead from scheduler/KV cache pressure or raw GPU saturation. 
+
+I decided to go for a local stack that connects to my Vast AI instance over SSH. This way, I don't have to do anything special for setup or teardown. 
+
+Scrape interval?
+I would assume something pretty quick would make sense so that we can see things change over time. Is 1 second too fast? I would think things like 15 or 30 seconds would be too slow, and we would end up missing critical data. unless Prometheus accumulates data so that scraping every 5 seconds would give us the past 5 seconds of information 
+
+I went with a 1-second scrape interval. Although Prometheus requires the scrape timeout to be less than or equal to the scrape interval, with 1 second, any SSH hiccup or CPU stall could cause a dropped scrape. If this happens, I can increment the scrape interval to 2 seconds. 
+
+
+147.124.211.53
+ssh -N -L 18000:localhost:18000 -L 9400:localhost:9400 root@102.210.171.66 -p 32858
+
+I did find a panic in NVIDIA driver v1.2.1 where the old exporter fails to sanitize the brackets out of a field name, so I upgraded to v2.2.0 successfully. 
+
+Our dashboard is loosely equivalent to the golden signals of latency, traffic, errors, and saturation. 
+
+Organized from a top-down view, it's symptom into engine into silicon. 
+
+1. User Facing - latency and traffic
+2. vLLM scheduler - Queuing and internal saturation 
+3. Hardware - physical saturation 
+
+Four rules for building your own dashboards 
+1. Shared time access 
+2. Low panel count 
+3. Visualize SLO thresholds 
+4. Percentiles, never just averages 
+
+Prompt QL refresher:
+Gauges are a value that goes up and down like a speedometer. 
+Counters: C'mon
+- Pretty useless on its own, but good wrapped in rate to get events per second over a sliding window. 
+- rate(vllm:num_preemptions_total[30s])
+Histograms: which are counters split into buckets
+- Counts the number of requests with TTFT under 0.1 seconds. Another bucket counts the requests with TTFT under 0.5 seconds. Another under 1 second, etc. 
+- The rate command looks at what landed in all of those buckets over the last 30 seconds and finds the bucket where the 95th percentile falls. 
+- histogram_quantile(0.95, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket[30s])))
