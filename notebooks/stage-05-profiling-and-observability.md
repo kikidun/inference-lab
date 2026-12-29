@@ -158,8 +158,7 @@ I would assume something pretty quick would make sense so that we can see things
 I went with a 1-second scrape interval. Although Prometheus requires the scrape timeout to be less than or equal to the scrape interval, with 1 second, any SSH hiccup or CPU stall could cause a dropped scrape. If this happens, I can increment the scrape interval to 2 seconds. 
 
 
-147.124.211.53
-ssh -N -L 18000:localhost:18000 -L 9400:localhost:9400 root@212.13.234.24 -p 55423
+
 ssh -N -L 18000:localhost:18000 -L 9400:localhost:9400 root@<host>> -p <port>
 
 
@@ -207,3 +206,12 @@ row 2: full KV cache, growing waiting requests, and rising preemptions
 row 3: full utilization graphs. 
 
 I ended up writing this section of this exercise on a plane, and testing the latency and token time was undoable due to general plane internet latency. Committing and trying again after the trip. 
+
+Run 1:
+python scripts/client.py -c 16 -n 250 --max-tokens 256 --verbose
+Run 2:
+python scripts/client.py -c 128 -n 450 --max-tokens 512 --verbose
+
+Test 1 showed Negligible KV cache utilization and a P95 TTFT of about 225 ms 
+Test 2 got the KV cache up to about 23%, but with the TTFT not very different from run 1. The ITL was about double compared to run 1.
+
