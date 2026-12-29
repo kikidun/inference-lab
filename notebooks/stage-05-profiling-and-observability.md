@@ -159,7 +159,11 @@ I went with a 1-second scrape interval. Although Prometheus requires the scrape 
 
 
 147.124.211.53
-ssh -N -L 18000:localhost:18000 -L 9400:localhost:9400 root@102.210.171.66 -p 32858
+ssh -N -L 18000:localhost:18000 -L 9400:localhost:9400 root@212.13.234.24 -p 55423
+ssh -N -L 18000:localhost:18000 -L 9400:localhost:9400 root@<host>> -p <port>
+
+
+
 
 I did find a panic in NVIDIA driver v1.2.1 where the old exporter fails to sanitize the brackets out of a field name, so I upgraded to v2.2.0 successfully. 
 
@@ -186,3 +190,20 @@ Histograms: which are counters split into buckets
 - Counts the number of requests with TTFT under 0.1 seconds. Another bucket counts the requests with TTFT under 0.5 seconds. Another under 1 second, etc. 
 - The rate command looks at what landed in all of those buckets over the last 30 seconds and finds the bucket where the 95th percentile falls. 
 - histogram_quantile(0.95, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket[30s])))
+
+If I want my benchmark to last any aooreciable amount of time, I think the input size/prompt, the output size, and the concurrency are knobs I can easily twist. (in retrospect, concurrency will make it run faster not slower unless I scale number of requests too)
+
+If TTFT spikes from the client, what will the graphs look like for:
+client/network overhead:
+
+row 1: ttft might not actually move. the client measured from when the request is sent but the dashboard records when it was recieved. itil doesn't necessarily need to move.
+row 2: kv will look underutilized and healthy, waiting queue should be empty or otherwise normal. no preemptions.
+row 3: totally normal or even underutilized hardware
+
+
+saturation:
+row 1: numbers climbing
+row 2: full KV cache, growing waiting requests, and rising preemptions
+row 3: full utilization graphs. 
+
+I ended up writing this section of this exercise on a plane, and testing the latency and token time was undoable due to general plane internet latency. Committing and trying again after the trip. 

@@ -1,17 +1,75 @@
+from __future__ import annotations
 import asyncio
 from time import perf_counter
 import json
 from dataclasses import dataclass, field
 import httpx
 import numpy
+import argparse
+import os
 
-API_URL="https://grill-memorabilia-removed-lcd.trycloudflare.com"
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Async streaming LLM benchmark client"
+    )
+    # Connection
+    parser.add_argument(
+        "--url",
+        default="http://localhost:18000/v1/chat/completions",
+        help="OpenAI-compatible chat completions endpoint",
+    )
+    parser.add_argument(
+        "--model",
+        default="Qwen/Qwen3-8B",
+        help="Model ID served by vLLM (must match /v1/models)",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=os.getenv("VLLM_API_KEY"),
+        help="Optional Bearer token (defaults to VLLM_API_KEY env var)",
+    )
+
+    # Load profile
+    parser.add_argument(
+        "-c", "--concurrency",
+        type=int,
+        default=5,
+        help="Max in-flight requests",
+    )
+    parser.add_argument(
+        "-n", "--num-requests",
+        type=int,
+        default=20,
+        help="Total requests to send",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=256,
+        help="max_tokens per request",
+    )
+
+    # Debugging
+    parser.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        help="Print HTTP status codes and error bodies on failed requests",
+    )
+    return parser.parse_args()
+
+API_URL="http://localhost:18000"
 API_ENDPOINT="/v1/chat/completions"
 ENDPOINT=API_URL+API_ENDPOINT
 MODEL="Qwen/Qwen3-8B"
 
-CONCURRENCY=5
-TOTAL_REQUESTS=20
+#ARGS to parse
+#concurrency c, requests r, output_len o, ttft ttft, itl til, url, model, api_key, verbose, duration
+#CONCURRENCY=16
+#TOTAL_REQUESTS=300
+#OUTPUT_LEN=512
+CONCURRENCY=160
+TOTAL_REQUESTS=600
+OUTPUT_LEN=1024
 TTFT_SLO=500
 ITL_SLO=50
 
@@ -100,26 +158,40 @@ def goodput_calc(successes, itl_slo, ttft_slo):
     for success in successes:
         if success.ttft is None or not success.itls:
             continue
-        if numpy.percentile(success.itls*1000, 95) <= itl_slo:
+        if numpy.percentile(success.itls, 95) * 1000 <= itl_slo:
             if success.ttft*1000 <= ttft_slo:
                 good_requests += 1
     return good_requests
 
-async def main():
-    async with httpx.AsyncClient(limits = httpx.Limits(max_connections=CONCURRENCY, max_keepalive_connections=CONCURRENCY)) as client:
-        sem = asyncio.Semaphore(CONCURRENCY)
-
+async def main(args):
+    limits = httpx.Limits(
+    max_connections=args.concurrency,
+    max_keepalive_connections=args.concurrency,
+    )
+    headers = {"Authorization": f"Bearer {args.api_key}"} if args.api_key else {}
+    bench_start = perf_counter()
+    async with httpx.AsyncClient(limits=limits, headers=headers) as client:
+        sem = asyncio.Semaphore(args.concurrency)
         prompt = "Tell me a 500-word story about your uncle."
-        #result = await single_request(client, ENDPOINT, MODEL, prompt, 1000 )
-        #result = await bounded_request(client, ENDPOINT, MODEL, prompt, 1000, sem, 3 )
-        tasks = [bounded_request(client, ENDPOINT, MODEL, prompt, 1000, sem, 3 ) for i in range(TOTAL_REQUESTS)]
-        bench_start = perf_counter()
+        print("sending request")
+        tasks = [
+            bounded_request(client, args.url, args.model, prompt, args.max_tokens, sem, 3)
+            for _ in range(args.num_requests)
+        ]
         results = await asyncio.gather(*tasks)
         bench_end = perf_counter()
 
         #aggregations
         successes = [r for r in results if r.error is None]
         failures = [r for r in results if r.error is not None]
+
+        if args.verbose and failures:
+            for i, f in enumerate(failures[:5]):
+                print(f"[failure {i+1}] {f.error}")
+
+        if not successes:
+            print("All requests failed.")
+            return
         if not successes:
             print("All requests failed.")
             return
@@ -148,4 +220,6 @@ async def main():
         #print("Time to First Token: " + str(result.ttft)+" seconds")
         #print("Inter-Token Latency: " + str(sum(result.itls)/len(result.itls))+" seconds")
         #print("Total Latency: " + str(result.total_latency) + " seconds")
-asyncio.run(main())
+if __name__ == "__main__":
+    args = parse_args()
+    asyncio.run(main(args))
