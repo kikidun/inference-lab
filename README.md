@@ -1,12 +1,12 @@
 # Inference Lab
 
-I'm learning inference engineering in public. Before each experiment I write down a prediction, then I run it and work out why I was wrong. The notebooks are my raw notes, wrong guesses included.
+I'm learning inference engineering in public! This repo holds my notes, thoughts, and results. I try to take an educated guess at what's going to happen before I take actions, and I am including incorrect answers.
 
 ## Start here: Qwen3-8B on an L40S
 
 Full write-up: [Stage 4](notebooks/stage-04-bigger-models.md)
 
-I rented an L40S, served Qwen3-8B (BF16) with vLLM, and checked my napkin math against reality.
+I rented an L40S, and served Qwen3-8B (BF16) with vLLM
 
 | | Predicted | Measured |
 | :--- | ---: | ---: |
@@ -14,7 +14,7 @@ I rented an L40S, served Qwen3-8B (BF16) with vLLM, and checked my napkin math a
 | Throughput rolls over (512 in / 256 out) | 219 concurrent requests | Peaked at 210, fell after 219 |
 | Requests that fit in the KV cache (256 in / 2,048 out) | 73 | Fell from 128 running to 73 with the cache full, twice |
 
-The memory math held up. What I missed is that memory wasn't the limit that mattered. On the 512/256 workload, p95 time to first token passed one second between 16 and 32 concurrent requests, long before the KV cache was full.
+The memory math held up! What I missed is that memory wasn't the limit that mattered. On the 512/256 workload, p95 time to first token passed one second between 16 and 32 concurrent requests, long before the KV cache was full.
 
 ![p95 latency vs. throughput for Qwen3-8B on an L40S](results/graphics/ex2_knee.png)
 
@@ -26,7 +26,7 @@ The memory math held up. What I missed is that memory wasn't the limit that matt
 | [2. Memory math](notebooks/stage-02-memory-math.md) | Worked out weight and KV cache sizes by hand, then built a [calculator](scripts/stage2_calc.py). | Complete |
 | [3. Run and measure](notebooks/stage-03-run-and-measure.md) | Compared Qwen3-4B on a 3080 Ti and an M4 MacBook Air. Also: [CUDA notes](notebooks/stage-03-CUDA.md). | Complete |
 | [4. Bigger models](notebooks/stage-04-bigger-models.md) | Load tested Qwen3-8B on a rented L40S with synthetic, reasoning, and chat workloads. | Complete |
-| [5. Profiling and observability](notebooks/stage-05-profiling-and-observability.md) | Built a benchmark client and a Prometheus/Grafana stack. Profiler traces and bottleneck tests are next. | In progress |
+| [5. Profiling and observability](notebooks/stage-05-profiling-and-observability.md) | Built a benchmark client and a Prometheus/Grafana stack. Profiler traces and bottleneck tests. | Complete |
 
 ## Tools
 
@@ -58,11 +58,6 @@ docker compose up -d
 ```
 
 Grafana runs at `http://localhost:3000`. Add Prometheus (`http://prometheus:9090`) as a data source, then import `dashboard.json`.
-
-## Open questions
-
-- My GuideLLM runs lasted 45 seconds, which wasn't long enough to fill the KV cache. I need longer runs before I trust the goodput numbers.
-- How much do chunked prefill settings change inter-token latency under load?
 
 ## Repo layout
 

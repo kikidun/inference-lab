@@ -293,3 +293,103 @@ A: The outputs from the benchmarks and the traces directory
 
 Observability loop complete!
 Client-side latency and goodput, Server and GPU telemetry with Prometheus and Grafana, Kernel-level execution with PyTorch Profiler and Perfetto 
+
+Diagnostic runbook for triaging the four main failure modes:
+- prefill compute-bound
+User Facing Symptom: TTFT spikes, ITL stays mostly flat
+vLLM: Requests waiting is low. KV cache usage percentage is moderate, and preemptions are zero. 
+GPU: SM utilization pinned 90-100%. Long dense GEMM blocks in Perfetto 
+Lever to pull: Enabling or tuning chunked prefill, Enabling prefix caching or adding replicas 
+
+- decode memory bandwidth-bound
+User Facing Symptom: TTFT stays flat, but ITL rises steadily with concurrency. 
+vLLM: Requests waiting: 0. KV cache usage percentage well below 90%. 0 preemptions. 
+GPU: GPU memory bandwidth near ceiling. Perfetto shows 90%+ GPU duty cycle. 
+Lever to pull: Quantize weights to shrink bytes read per step, Use speculative decoding or scale out. 
+
+- KV cache/preemption-bound
+User Facing Symptom: TTFT and ITL blow up. Throughput drops as load rises. 
+vLLM: KV cache usage is pinned above 95%. Requests waiting climbs. Preemptions rise over zero. 
+GPU: Periodic spikes of redundant prefill compute, as evicted requests have to restart 
+Lever to pull: Lower the maximum number of sequences, Raise GPU memory utilization, Quantize KV cache, cap the max model length, or add VRAM. 
+
+- CPU/scheduler-bound
+User Facing Symptom: ITL is higher than it should be, especially at low concurrency. 
+vLLM: Requests waiting is 0. KV cache usage is low. 0 preemptions. 
+GPU: SM utilization low or choppy. Perfetto shows wide empty white gaps between GPU bursts while the CPU thread is busy. 
+Lever to pull: Ensure that the CUDA graphs are not disabled. Enable async scheduling and try to reduce Python or tokenizer overhead. 
+
+Synthetic incident scenarios:
+
+Scenario A: "The Sudden Cliff"
+Users report that responses are stalling mid-stream for 5–10 seconds, and your P99 ITL just jumped from 45 ms to 1,800 ms.
+
+Layer 1: P50 TTFT is 180 ms, P99 TTFT is 6.2 s. Throughput fell by 20% compared to 10 minutes ago even though traffic increased.
+
+Layer 2: vllm:num_requests_running = 140, vllm:num_requests_waiting = 32, vllm:kv_cache_usage_perc = 0.98, vllm:num_preemptions_total is climbing by ~8/min.
+
+Layer 3: GPU SM util is bouncing between 75% and 95%.
+
+Bottleneck: KV cache exhausted
+Proof: ITL rocketing up, throughput falling as traffic increases. kv cache above 95% and pre-emptions climbing
+First fix to attempt: We could lower the maximum number of sequences because there are 32 waiting to run, and we would like to drop preemptions to avoid restarting evicted requests. 
+
+
+Scenario B: "The Idle Ferraris"
+You spin up a brand-new vLLM container to test a low-latency single-user (c=1) voice assistant.
+
+Layer 1: ITL is 31 ms (~32 tok/s), even though your back-of-the-envelope math says Qwen/Qwen3-8B BF16 on an L40S should read weights in ~18.5 ms.
+
+Layer 2: vllm:num_requests_running = 1, vllm:num_requests_waiting = 0, vllm:kv_cache_usage_perc = 0.01, vllm:num_preemptions_total = 0.
+
+Layer 3: GPU SM util is 38%. You pull a Perfetto trace and see 19 ms GPU bursts separated by 12 ms white gaps, and the CPU track shows hundreds of individual cudaLaunchKernel calls per step.
+
+Bottleneck: CPU scheduling overhead 
+Proof: 19 ms GPU bursts separated by 12 ms white gaps mean that we're spending like 40% of our time idle. Way slower ITL than math says. 
+First fix to attempt: Make sure graphs are enabled so we don't waste time launching hundreds of cudaLaunchKernel calls. 
+
+
+Scenario C: "The Long-Context Jitter"
+Your service normally handles short 200-token chat prompts smoothly, but a new customer starts sending 8,000-token RAG documents.
+
+Layer 1: Existing chat users complain that their streaming text "freezes" for ~400 ms every few seconds, then resumes smoothly.
+
+Layer 2: vllm:kv_cache_usage_perc = 0.42, vllm:num_requests_waiting = 0, vllm:num_preemptions_total = 0.
+
+Layer 3: GPU SM util spikes to 99% during every freeze; Perfetto shows normal 25 ms decode bursts interrupted by occasional 380 ms solid GEMM blocks.
+
+Bottleneck: Prefill. 
+Proof: Inter-token latency spikes with medium cache usage percentage. Spiky SM utilization on the GPU 
+First fix to attempt: I would maybe try chunked prefill because it's clear that the chat users are fine until a customer dumps an 8,000-token document into the queue. Then the GPU pauses generation to prefill the big document. If we chunked the prefill, maybe it wouldn't all happen at once. 
+*Chunked prefill is enabled by default, so the actual lever to pull is lowering the maximum number of batched tokens, for example, down towards 2,048. This caps how many tokens of the 8,000-token RAG prompt can run in a single scheduler step, trading a slightly longer TTFT for the RAG user in exchange for smooth, stall-free ITL for everyone else. 
+
+Scenario D: "The Phantom Latency"
+Your client.py benchmark reports terrible user-facing numbers during a load test, and the product team wants to double the GPU budget.
+
+Layer 1 (client.py): P95 TTFT = 950 ms, P95 ITL = 85 ms.
+
+Layer 1 (Prometheus /metrics): vllm:time_to_first_token_seconds P95 = 110 ms, vllm:time_per_output_token_seconds P95 = 24 ms.
+
+Layer 2: vllm:num_requests_running = 32, vllm:num_requests_waiting = 0, vllm:kv_cache_usage_perc = 0.14, vllm:num_preemptions_total = 0.
+
+Layer 3: GPU SM util is 50%; Perfetto shows healthy 24 ms decode bursts with 1.5 ms idle gaps.
+
+Bottleneck: There is no bottleneck. 
+Proof: Healthy TTFT and ITL, No requests waiting, none preempted. Light KV cache usage. Barely any downtime. 
+First fix to attempt: Look at how the client is measuring time to first token. 
+
+Scenario E: "The Goodput Wall"
+You're serving Qwen/Qwen3-8B (BF16) on an L40S at c=128. Your product has a strict 50 ms P95 ITL SLO.
+
+Layer 1: Throughput is a healthy ~3,400 tok/s and P95 TTFT is 140 ms, but P95 ITL just crept up to 58 ms (breaching SLO).
+
+Layer 2: vllm:num_requests_running = 128, vllm:num_requests_waiting = 0, vllm:kv_cache_usage_perc = 0.24, vllm:num_preemptions_total = 0.
+
+Layer 3: GPU SM util is 94%; Perfetto shows ~93% GPU duty cycle (~2 ms idle gaps) dominated by BF16 CUTLASS GEMMs.
+
+Bottleneck: Memory decode bottleneck 
+Proof: Plenty of KV cache available. Nothing waiting, nothing preempted. Nicely busy GPU. 
+First fix to attempt: See if we can quantize it, so we have to read less per token. or scale out. 
+
+five for five!
+
